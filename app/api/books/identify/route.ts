@@ -81,6 +81,24 @@ function cleanEnv(value: string | undefined): string {
   return (m ? m[2] : trimmed).trim();
 }
 
+const DEFAULT_MODEL = "claude-haiku-5-5";
+
+type AuthDebug = { keyPresent: boolean; keyLength: number; keyPrefixOk: boolean; modelValue: string };
+
+/**
+ * Shape of the configured key, for an ai_auth error raised before any request reached Anthropic.
+ * Only booleans, a length and the model name: never the key or any part of it.
+ */
+function authDebug(): AuthDebug {
+  const key = cleanEnv(process.env.ANTHROPIC_API_KEY);
+  return {
+    keyPresent: key.length > 0,
+    keyLength: key.length,
+    keyPrefixOk: key.startsWith("sk-ant-"),
+    modelValue: cleanEnv(process.env.AI_MODEL) || DEFAULT_MODEL,
+  };
+}
+
 // Created lazily so a missing key only fails this route, never the build.
 let client: Anthropic | null = null;
 function getClient() {
@@ -135,7 +153,7 @@ function classifyAiError(err: unknown): ErrorCode {
 
 async function identifyCover(jpeg: Buffer): Promise<Identified> {
   const response = await getClient().messages.create({
-    model: cleanEnv(process.env.AI_MODEL) || "claude-haiku-5-5",
+    model: cleanEnv(process.env.AI_MODEL) || DEFAULT_MODEL,
     max_tokens: 2000,
     output_config: { effort: "low" },
     messages: [
@@ -242,12 +260,16 @@ export async function POST(req: Request) {
 
   let identified = EMPTY;
   let aiCode: ErrorCode | null = null;
-  let aiUpstream: UpstreamInfo = { upstream_status: null, upstream_type: null };
+  let aiUpstream: UpstreamInfo & { auth_debug?: AuthDebug } = { upstream_status: null, upstream_type: null };
   if (aiResult.status === "fulfilled") {
     identified = aiResult.value;
   } else {
     aiCode = classifyAiError(aiResult.reason);
     aiUpstream = upstreamInfo(aiResult.reason);
+    // ai_auth without an APIError means the request never left: report the key's shape, not the key.
+    if (aiCode === "ai_auth" && !(aiResult.reason instanceof Anthropic.APIError)) {
+      aiUpstream.auth_debug = authDebug();
+    }
     logStage("ai", aiCode, aiResult.reason);
   }
 
