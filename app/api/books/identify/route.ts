@@ -42,11 +42,26 @@ type ErrorCode =
   | "ai_auth" | "ai_billing" | "ai_model" | "ai_rate_limited" | "ai_bad_response" | "ai_failed"
   | "lookup_failed";
 
-/** Logs stage, error name and message only: never the request body, the image or the API key. */
+type UpstreamInfo = { upstream_status: number | null; upstream_type: string | null };
+
+/** Upstream HTTP status and Anthropic error type only: never the key or the upstream message. */
+function upstreamInfo(err: unknown): UpstreamInfo {
+  if (err instanceof Anthropic.APIError) {
+    const type = (err.error as { error?: { type?: unknown } } | undefined)?.error?.type;
+    return { upstream_status: err.status ?? null, upstream_type: typeof type === "string" ? type : null };
+  }
+  return { upstream_status: null, upstream_type: null };
+}
+
+/**
+ * Logs stage, code and error name. For Anthropic errors it logs the upstream status, error type and
+ * request id instead of the message. Never logs the request body, the image or the API key.
+ */
 function logStage(stage: Stage, code: ErrorCode, err: unknown) {
   if (err instanceof Anthropic.APIError) {
+    const { upstream_status, upstream_type } = upstreamInfo(err);
     console.error(
-      `[books/identify] stage=${stage} code=${code} ${err.name} status=${err.status ?? "-"} request_id=${err.requestID ?? "-"}: ${err.message}`
+      `[books/identify] stage=${stage} code=${code} ${err.name} upstream_status=${upstream_status ?? "-"} upstream_type=${upstream_type ?? "-"} request_id=${err.requestID ?? "-"}`
     );
   } else if (err instanceof Error) {
     console.error(`[books/identify] stage=${stage} code=${code} ${err.name}: ${err.message}`);
@@ -59,10 +74,21 @@ function errorResponse(code: ErrorCode, status: number, error: string, extra: Re
   return Response.json({ code, error, ...extra }, { status });
 }
 
+/** Trims an env value and strips one pair of surrounding quotes (a common paste mistake in dashboards). */
+function cleanEnv(value: string | undefined): string {
+  const trimmed = (value ?? "").trim();
+  const m = /^(["'])([\s\S]*)\1$/.exec(trimmed);
+  return (m ? m[2] : trimmed).trim();
+}
+
 // Created lazily so a missing key only fails this route, never the build.
 let client: Anthropic | null = null;
 function getClient() {
-  if (!client) client = new Anthropic(); // reads ANTHROPIC_API_KEY from the server env
+  if (!client) {
+    const apiKey = cleanEnv(process.env.ANTHROPIC_API_KEY);
+    if (!apiKey) throw new Error("ANTHROPIC_API_KEY is not set");
+    client = new Anthropic({ apiKey });
+  }
   return client;
 }
 
@@ -109,7 +135,7 @@ function classifyAiError(err: unknown): ErrorCode {
 
 async function identifyCover(jpeg: Buffer): Promise<Identified> {
   const response = await getClient().messages.create({
-    model: process.env.AI_MODEL?.trim() || "claude-haiku-5-5",
+    model: cleanEnv(process.env.AI_MODEL) || "claude-haiku-5-5",
     max_tokens: 2000,
     output_config: { effort: "low" },
     messages: [
@@ -216,10 +242,12 @@ export async function POST(req: Request) {
 
   let identified = EMPTY;
   let aiCode: ErrorCode | null = null;
+  let aiUpstream: UpstreamInfo = { upstream_status: null, upstream_type: null };
   if (aiResult.status === "fulfilled") {
     identified = aiResult.value;
   } else {
     aiCode = classifyAiError(aiResult.reason);
+    aiUpstream = upstreamInfo(aiResult.reason);
     logStage("ai", aiCode, aiResult.reason);
   }
 
@@ -240,11 +268,11 @@ export async function POST(req: Request) {
 
   if (!coverUrl) {
     // The client falls back to uploading the photo with the listing; it can still use `identified`.
-    return errorResponse("upload_failed", 502, "העלאת התמונה נכשלה.", payload);
+    return errorResponse("upload_failed", 502, "העלאת התמונה נכשלה.", aiCode ? { ...payload, ai_code: aiCode, ...aiUpstream } : payload);
   }
   if (aiCode) {
     const status = aiCode === "ai_failed" || aiCode === "ai_bad_response" ? 502 : 503;
-    return errorResponse(aiCode, status, AI_MESSAGES[aiCode] ?? "הזיהוי האוטומטי לא זמין כרגע.", payload);
+    return errorResponse(aiCode, status, AI_MESSAGES[aiCode] ?? "הזיהוי האוטומטי לא זמין כרגע.", { ...payload, ...aiUpstream });
   }
   return Response.json(payload);
 }
