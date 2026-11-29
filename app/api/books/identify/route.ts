@@ -83,19 +83,33 @@ function cleanEnv(value: string | undefined): string {
 
 const DEFAULT_MODEL = "claude-haiku-5-5";
 
-type AuthDebug = { keyPresent: boolean; keyLength: number; keyPrefixOk: boolean; modelValue: string };
+/** The only source of the Anthropic key: this env var, read directly (no config file, no fallback). */
+const KEY_ENV_NAME = "ANTHROPIC_API_KEY";
+const RELATED_ENV_NAME = /ANTHROPIC|CLAUDE|AI_/i;
+
+type AuthDebug = {
+  keyPresent: boolean;
+  keyLength: number;
+  keyPrefixOk: boolean;
+  modelValue: string;
+  envNameRead: string;
+  envNamesSeen: string[];
+};
 
 /**
  * Shape of the configured key, for an ai_auth error raised before any request reached Anthropic.
- * Only booleans, a length and the model name: never the key or any part of it.
+ * Only booleans, a length, the model name and env var names: never the key, any part of it, or any
+ * other env value.
  */
 function authDebug(): AuthDebug {
-  const key = cleanEnv(process.env.ANTHROPIC_API_KEY);
+  const key = cleanEnv(process.env[KEY_ENV_NAME]);
   return {
     keyPresent: key.length > 0,
     keyLength: key.length,
     keyPrefixOk: key.startsWith("sk-ant-"),
     modelValue: cleanEnv(process.env.AI_MODEL) || DEFAULT_MODEL,
+    envNameRead: KEY_ENV_NAME,
+    envNamesSeen: Object.keys(process.env).filter((name) => RELATED_ENV_NAME.test(name)).sort(),
   };
 }
 
@@ -103,8 +117,8 @@ function authDebug(): AuthDebug {
 let client: Anthropic | null = null;
 function getClient() {
   if (!client) {
-    const apiKey = cleanEnv(process.env.ANTHROPIC_API_KEY);
-    if (!apiKey) throw new Error("ANTHROPIC_API_KEY is not set");
+    const apiKey = cleanEnv(process.env[KEY_ENV_NAME]);
+    if (!apiKey) throw new Error(`${KEY_ENV_NAME} is not set`);
     client = new Anthropic({ apiKey });
   }
   return client;
