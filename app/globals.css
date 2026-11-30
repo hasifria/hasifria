@@ -16,3 +16,24 @@ body {
   0%, 100% { opacity: 1; transform: scale(1); }
   50% { opacity: 0.6; transform: scale(0.95); }
 }
+
+/* Cover crop step on /sell: handles big enough for a finger, edges grabbable along their length. */
+.cover-cropper .ReactCrop {
+  --rc-drag-handle-size: 22px;
+  --rc-drag-handle-mobile-size: 34px;
+  --rc-drag-bar-size: 28px;
+  --rc-drag-handle-bg-colour: #F5A623;
+  --rc-border-color: rgba(255, 255, 255, 0.85);
+  --rc-focus-color: #F5A623;
+}
+.cover-cropper .ReactCrop__drag-handle {
+  border-radius: 9999px;
+  border: 2px solid #0f0f0f;
+}
+/* The library hides side handles/bars on touch screens; sellers need them to crop freely. */
+.cover-cropper .ReactCrop .ord-n,
+.cover-cropper .ReactCrop .ord-e,
+.cover-cropper .ReactCrop .ord-s,
+.cover-cropper .ReactCrop .ord-w {
+  display: block;
+}

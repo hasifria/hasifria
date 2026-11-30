@@ -7,6 +7,7 @@ import dynamic from "next/dynamic";
 import { Header } from "@/components/Header";
 
 const BarcodeScanner = dynamic(() => import("@/components/BarcodeScanner"), { ssr: false });
+const CoverCropper = dynamic(() => import("@/components/CoverCropper"), { ssr: false });
 
 // ─── Shared types & constants ─────────────────────────────────────────────────
 
@@ -213,7 +214,7 @@ function MobileListingModal({
 
 // ─── Sell flow (desktop + mobile) ─────────────────────────────────────────────
 
-type Step = "capture" | "identifying" | "scanning" | "looking-up" | "form";
+type Step = "capture" | "crop" | "identifying" | "scanning" | "looking-up" | "form";
 
 function SellFlow({ isMobile }: { isMobile: boolean }) {
   const router = useRouter();
@@ -248,6 +249,15 @@ function SellFlow({ isMobile }: { isMobile: boolean }) {
 
   // "full": first capture → identify + prefill. "cover": add a missing cover from inside the form.
   const identifyMode = useRef<"full" | "cover">("full");
+  // Where the photo came from, so "צלם מחדש" reopens the same picker.
+  const [imageSource, setImageSource] = useState<"camera" | "gallery">("gallery");
+  // Photo waiting in the crop step (before identify and the Cloudinary upload), with its object URL.
+  const [cropImage, setCropImage] = useState<{ file: File; url: string } | null>(null);
+  const cropUrl = cropImage?.url;
+  useEffect(() => {
+    if (!cropUrl) return;
+    return () => URL.revokeObjectURL(cropUrl);
+  }, [cropUrl]);
 
   const displayCover = match?.cover_image || coverUrl;
   const isLinked = !!match && match.title.trim() === title.trim() && match.author.trim() === author.trim();
@@ -258,17 +268,39 @@ function SellFlow({ isMobile }: { isMobile: boolean }) {
     setStep("capture");
   };
 
-  const handleImage = async (file: File) => {
-    const mode = identifyMode.current;
+  /** A photo was taken, picked or dropped: show the crop step first. */
+  const handleImage = (file: File) => {
     setCaptureError("");
     if (!file.type.startsWith("image/")) {
       setCaptureError("יש לבחור קובץ תמונה");
       return;
     }
-    if (mode === "full") setStep("identifying");
-    else setCoverUploading(true);
+    setCropImage({ file, url: URL.createObjectURL(file) });
+    setStep("crop");
+  };
 
-    const blob = await prepareImage(file);
+  /** Crop step done: `blob` is the cropped (or full, on "דלג") JPEG. */
+  const onCropped = (blob: Blob) => {
+    setCropImage(null);
+    void processImage(blob);
+  };
+
+  /** The browser can't decode the photo (e.g. HEIC outside Safari), so it can't be cropped: send it as before. */
+  const onCropUnreadable = async () => {
+    const file = cropImage?.file;
+    setCropImage(null);
+    if (file) void processImage(await prepareImage(file));
+  };
+
+  const processImage = async (blob: Blob) => {
+    const mode = identifyMode.current;
+    if (mode === "full") {
+      setStep("identifying");
+    } else {
+      setStep("form");
+      setCoverUploading(true);
+    }
+
     if (blob.size > MAX_UPLOAD_BYTES) {
       setCaptureError("התמונה גדולה מדי (מקסימום 8MB)");
       setCoverUploading(false);
@@ -353,6 +385,7 @@ function SellFlow({ isMobile }: { isMobile: boolean }) {
 
   const pickImage = (mode: "full" | "cover", source: "camera" | "gallery") => {
     identifyMode.current = mode;
+    setImageSource(source);
     (source === "camera" ? cameraRef : galleryRef).current?.click();
   };
 
@@ -485,7 +518,35 @@ function SellFlow({ isMobile }: { isMobile: boolean }) {
     </div>
   );
 
+  const fileInputs = (
+    <>
+      <input ref={cameraRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={onFileInput} />
+      <input ref={galleryRef} type="file" accept="image/*" className="hidden" onChange={onFileInput} />
+    </>
+  );
+
   // ── Full-screen steps ──
+
+  if (step === "crop" && cropImage) {
+    return (
+      <div className="flex flex-col min-h-screen bg-[#0f0f0f]" dir="rtl">
+        {fileInputs}
+        <Header />
+        <main className="flex-1 py-6 px-4">
+          <div className="max-w-lg mx-auto">
+            <CoverCropper
+              key={cropImage.url}
+              src={cropImage.url}
+              retakeLabel={imageSource === "camera" ? "צלם מחדש" : "בחר תמונה אחרת"}
+              onConfirm={onCropped}
+              onRetake={() => pickImage(identifyMode.current, imageSource)}
+              onUnreadable={onCropUnreadable}
+            />
+          </div>
+        </main>
+      </div>
+    );
+  }
 
   if (step === "scanning") {
     return (
@@ -519,8 +580,7 @@ function SellFlow({ isMobile }: { isMobile: boolean }) {
           onClose={() => setMobileToken(null)}
         />
       )}
-      <input ref={cameraRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={onFileInput} />
-      <input ref={galleryRef} type="file" accept="image/*" className="hidden" onChange={onFileInput} />
+      {fileInputs}
 
       <div className="flex flex-col min-h-screen bg-[#0f0f0f]" dir="rtl">
         <Header />
@@ -541,7 +601,7 @@ function SellFlow({ isMobile }: { isMobile: boolean }) {
                   e.preventDefault();
                   setDragOver(false);
                   const file = e.dataTransfer.files?.[0];
-                  if (file) { identifyMode.current = "full"; handleImage(file); }
+                  if (file) { identifyMode.current = "full"; setImageSource("gallery"); handleImage(file); }
                 }}
               >
                 <div className="w-20 h-20 bg-[#F5A623]/10 rounded-full flex items-center justify-center mx-auto mb-5 text-[#F5A623]">
